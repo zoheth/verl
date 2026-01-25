@@ -8,11 +8,60 @@
 #
 # This source code is licensed under the BSD-style license in https://github.com/pytorch/torchtune/blob/main/LICENSE
 
+import ctypes
 import logging
+import os
 
 import torch
 
 logger = logging.getLogger(__name__)
+
+
+def enable_ptrace_for_cuda_ipc() -> bool:
+    """Enable ptrace permission for CUDA IPC with expandable segments.
+
+    When using PyTorch CUDA's expandable segments feature (cuda vmm API),
+    cross-process tensor sharing requires ptrace permission via pidfd_getfd.
+    This function calls prctl(PR_SET_PTRACER, PR_SET_PTRACER_ANY) to allow
+    any process with the same UID to ptrace this process.
+
+    This is needed when /proc/sys/kernel/yama/ptrace_scope is set to 1 or higher.
+
+    Returns:
+        bool: True if prctl succeeded or was not needed, False on failure.
+    """
+    # Only needed on Linux
+    if os.name != "posix":
+        return True
+
+    # Check if ptrace_scope restricts access
+    try:
+        with open("/proc/sys/kernel/yama/ptrace_scope", "r") as f:
+            ptrace_scope = int(f.read().strip())
+            if ptrace_scope == 0:
+                # Classic ptrace permissions - no restriction
+                return True
+    except (FileNotFoundError, PermissionError, ValueError):
+        # If we can't read it, try to set prctl anyway
+        pass
+
+    # Constants from prctl.h
+    PR_SET_PTRACER = 0x59616D61
+    PR_SET_PTRACER_ANY = -1  # Allow any process with the same UID to ptrace
+
+    try:
+        libc = ctypes.CDLL("libc.so.6", use_errno=True)
+        result = libc.prctl(PR_SET_PTRACER, PR_SET_PTRACER_ANY, 0, 0, 0)
+        if result != 0:
+            errno = ctypes.get_errno()
+            logger.warning(f"prctl(PR_SET_PTRACER, PR_SET_PTRACER_ANY) failed with errno {errno}")
+            return False
+        else:
+            logger.debug("Enabled ptrace from any same-UID process (PR_SET_PTRACER_ANY)")
+            return True
+    except Exception as e:
+        logger.warning(f"Failed to call prctl: {e}")
+        return False
 
 
 def is_torch_npu_available() -> bool:
@@ -122,8 +171,13 @@ def set_expandable_segments(enable: bool) -> None:
 
     Note:
         This function only has an effect when CUDA is available.
+        When enabling expandable segments, this also calls enable_ptrace_for_cuda_ipc()
+        to ensure CUDA IPC works correctly with the cuda vmm API.
     """
     if is_cuda_available:
+        if enable:
+            # Enable ptrace permission for CUDA IPC with expandable segments
+            enable_ptrace_for_cuda_ipc()
         torch.cuda.memory._set_allocator_settings(f"expandable_segments:{enable}")
 
 

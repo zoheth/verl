@@ -45,6 +45,13 @@ logger.setLevel(os.getenv("VERL_LOGGING_LEVEL", "WARN"))
 
 # patch to avoid issue https://github.com/sgl-project/sglang/issues/6723
 def _set_envs_and_config(server_args: ServerArgs):
+    # Enable ptrace permission for CUDA IPC with expandable segments
+    # This fixes "RuntimeError: pidfd_getfd: Operation not permitted" when using
+    # CUDA vmm API (expandable_segments) for cross-process tensor sharing
+    from verl.utils.device import enable_ptrace_for_cuda_ipc
+
+    enable_ptrace_for_cuda_ipc()
+
     # Set global environments
     os.environ["TF_CPP_MIN_LOG_LEVEL"] = "3"
     os.environ["NCCL_CUMEM_ENABLE"] = "0"
